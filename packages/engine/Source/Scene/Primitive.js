@@ -2505,4 +2505,6 @@ function setReady(primitive, frameState, state, error) {
     return true;
   });
 }
+
+Primitive._i3dFirstFrameInstanceBounds = true;
 export default Primitive;

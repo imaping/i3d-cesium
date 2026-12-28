@@ -1147,4 +1147,62 @@ Globe.prototype.destroy = function () {
   this._oceanNormalMap = this._oceanNormalMap && this._oceanNormalMap.destroy();
   return destroyObject(this);
 };
+
+/**
+ * Prepares replacement terrain for loaded tiles without removing the current surface.
+ * The host must commit its provider snapshot synchronously in commitI3DTerrain.
+ *
+ * @param {TerrainProvider} provider Candidate data snapshot with the same tiling scheme.
+ * @param {object} [options] Refresh regions, budgets, and synchronous commit callback.
+ * @returns {Promise<boolean>} True after commit, false when superseded or cancelled.
+ */
+Globe.prototype.refreshI3DTerrain = function (provider, options = {}) {
+  const tilingScheme = this._terrainProvider.tilingScheme;
+  const candidateTilingScheme = provider?.tilingScheme;
+  if (
+    !candidateTilingScheme ||
+    !provider.requestTileGeometry ||
+    !tilingScheme.ellipsoid.equals(candidateTilingScheme.ellipsoid) ||
+    !Rectangle.equals(tilingScheme.rectangle, candidateTilingScheme.rectangle) ||
+    tilingScheme.getNumberOfXTilesAtLevel(0) !==
+      candidateTilingScheme.getNumberOfXTilesAtLevel(0) ||
+    tilingScheme.getNumberOfYTilesAtLevel(0) !==
+      candidateTilingScheme.getNumberOfYTilesAtLevel(0)
+  ) {
+    throw new Error("区域地形刷新要求相同的切片体系、根瓦片和椭球");
+  }
+
+  const refreshOptions = {
+    ...options,
+    commitI3DTerrain: () => {
+      options.commitI3DTerrain?.();
+      if (defined(options.i3dTerrainProvider)) {
+        this._terrainProvider = options.i3dTerrainProvider;
+        this._surface.tileProvider._terrainProvider = this._terrainProvider;
+        this._vectorProvider.tilingScheme =
+          this._terrainProvider.tilingScheme;
+        if (defined(this._material)) {
+          makeShadersDirty(this);
+        }
+      }
+    },
+  };
+
+  return this._surface.tileProvider
+    .refreshI3DTerrain(provider, refreshOptions)
+    .then((committed) => {
+      if (committed && !this.isDestroyed()) {
+        this._terrainProviderChanged.raiseEvent(this._terrainProvider);
+      }
+      return committed;
+    });
+};
+
+/**
+ * Cancels only the candidate terrain; the displayed surface stays intact.
+ */
+Globe.prototype.cancelI3DTerrainRefresh = function () {
+  this._surface.tileProvider.cancelI3DTerrainRefresh();
+};
+
 export default Globe;

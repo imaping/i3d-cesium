@@ -40,6 +40,13 @@ import WaterMaskMaterial from "../Shaders/Materials/WaterMaskMaterial.js";
 import WaterMaterial from "../Shaders/Materials/Water.js";
 
 /**
+ * Minimal resource view, without exporting renderer-private classes.
+ * @typedef {object} Material.TextureI3DResource
+ * @property {function} isDestroyed Whether the resource is destroyed.
+ * @property {function} destroy Releases the resource. Do not call from the ownership query.
+ */
+
+/**
  * A Material defines surface appearance through a combination of diffuse, specular,
  * normal, emission, and alpha components. These values are specified using a
  * JSON schema called Fabric which gets parsed and assembled into glsl shader code
@@ -279,6 +286,7 @@ function Material(options) {
    * @default undefined
    */
   this.type = undefined;
+  this.textureI3DOwnership = undefined;
 
   /**
    * The glsl shader source for this material.
@@ -541,6 +549,9 @@ Material.prototype.update = function (context) {
   for (i = 0; i < length; ++i) {
     const loadedImage = loadedImages[i];
     uniformId = loadedImage.id;
+    if (!isUniformValueCurrent(this, uniformId, loadedImage.i3dUniformValue)) {
+      continue;
+    }
     let image = loadedImage.image;
 
     // Images transcoded from KTX2 can contain multiple mip levels:
@@ -584,9 +595,7 @@ Material.prototype.update = function (context) {
     // This will ensure a smooth swap of textures and prevent the default texture
     // from appearing for a few frames.
     const oldTexture = this._textures[uniformId];
-    if (defined(oldTexture) && oldTexture !== this._defaultTexture) {
-      oldTexture.destroy();
-    }
+    releaseTexture(this, oldTexture, uniformId);
 
     this._textures[uniformId] = texture;
 
@@ -606,6 +615,9 @@ Material.prototype.update = function (context) {
   for (i = 0; i < length; ++i) {
     const loadedCubeMap = loadedCubeMaps[i];
     uniformId = loadedCubeMap.id;
+    if (this.uniforms[uniformId] !== loadedCubeMap.i3dUniformValue) {
+      continue;
+    }
     const images = loadedCubeMap.images;
 
     const cubeMap = new CubeMap({
@@ -624,6 +636,7 @@ Material.prototype.update = function (context) {
       }),
     });
 
+    releaseTexture(this, this._textures[uniformId], uniformId);
     this._textures[uniformId] = cubeMap;
   }
 
@@ -677,10 +690,7 @@ Material.prototype.destroy = function () {
   const textures = this._textures;
   for (const texture in textures) {
     if (textures.hasOwnProperty(texture)) {
-      const instance = textures[texture];
-      if (instance !== this._defaultTexture) {
-        instance.destroy();
-      }
+      releaseTexture(this, textures[texture]);
     }
   }
 
@@ -897,6 +907,71 @@ const matrixMap = {
 
 const ktx2Regex = /\.ktx2$/i;
 
+/**
+ * Releases a texture owned by the material unless it is shared, borrowed, or
+ * already destroyed.
+ *
+ * @param {Material} material The material that currently owns the texture.
+ * @param {object} texture The texture to release.
+ * @param {string} [uniformId] The uniform that is being updated.
+ * @ignore
+ */
+function releaseTexture(material, texture, uniformId) {
+  if (
+    !defined(texture) ||
+    texture === material._defaultTexture ||
+    texture === material._i3dDefaultCubeMap ||
+    texture.isDestroyed()
+  ) {
+    return;
+  }
+
+  if (defined(uniformId)) {
+    for (const id in material._textures) {
+      if (id !== uniformId && material._textures[id] === texture) {
+        return;
+      }
+    }
+  }
+
+  if (
+    !defined(material.textureI3DOwnership) ||
+    material.textureI3DOwnership(texture) !== "borrowed"
+  ) {
+    texture.destroy();
+  }
+}
+
+/**
+ * Returns whether a loaded uniform value is still the current value of the
+ * uniform. Resource values are compared by URL because entity materials
+ * recreate Resources on each getValue.
+ *
+ * @param {Material} material The material.
+ * @param {string} uniformId The uniform ID.
+ * @param {*} value The value captured when the load started.
+ * @returns {boolean} True if the loaded value can still be applied.
+ * @ignore
+ */
+function isUniformValueCurrent(material, uniformId, value) {
+  if (material.isDestroyed()) {
+    return false;
+  }
+
+  const currentValue = material.uniforms[uniformId];
+  if (currentValue === value) {
+    return true;
+  }
+
+  const currentResource = Resource.createIfNeeded(currentValue);
+  const valueResource = Resource.createIfNeeded(value);
+  return (
+    currentResource instanceof Resource &&
+    valueResource instanceof Resource &&
+    currentResource.url === valueResource.url
+  );
+}
+
 function createTexture2DUpdateFunction(uniformId) {
   let oldUniformValue;
   return function (material, context) {
@@ -916,9 +991,7 @@ function createTexture2DUpdateFunction(uniformId) {
       // See: https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/readyState
       if (uniformValue.readyState >= 2) {
         if (uniformChanged && defined(texture)) {
-          if (texture !== context.defaultTexture) {
-            texture.destroy();
-          }
+          releaseTexture(material, texture, uniformId);
           texture = undefined;
         }
 
@@ -947,10 +1020,7 @@ function createTexture2DUpdateFunction(uniformId) {
 
     if (uniformValue instanceof Texture && uniformValue !== texture) {
       material._texturePaths[uniformId] = undefined;
-      const tmp = material._textures[uniformId];
-      if (defined(tmp) && tmp !== material._defaultTexture) {
-        tmp.destroy();
-      }
+      releaseTexture(material, material._textures[uniformId], uniformId);
       material._textures[uniformId] = uniformValue;
 
       uniformDimensionsName = `${uniformId}Dimensions`;
@@ -967,9 +1037,7 @@ function createTexture2DUpdateFunction(uniformId) {
       // If the newly-assigned texture is the default texture,
       // we don't need to wait for a new image to load before destroying
       // the old texture.
-      if (texture !== material._defaultTexture) {
-        texture.destroy();
-      }
+      releaseTexture(material, texture, uniformId);
       texture = undefined;
       material._texturePaths[uniformId] = undefined;
     }
@@ -998,6 +1066,7 @@ function createTexture2DUpdateFunction(uniformId) {
     ) {
       material._loadedImages.push({
         id: uniformId,
+        i3dUniformValue: uniformValue,
         image: uniformValue,
       });
       material._texturePaths[uniformId] = uniformValue;
@@ -1055,17 +1124,21 @@ function loadTexture2DImageForUniform(material, uniformId) {
 
   Promise.resolve(promise)
     .then(function (image) {
-      material._loadedImages.push({
-        id: uniformId,
-        image: image,
-      });
+      if (isUniformValueCurrent(material, uniformId, uniformValue)) {
+        material._loadedImages.push({
+          id: uniformId,
+          i3dUniformValue: uniformValue,
+          image: image,
+        });
+      }
     })
     .catch(function (error) {
+      if (!isUniformValueCurrent(material, uniformId, uniformValue)) {
+        return;
+      }
       material._initializationError = error;
       const texture = material._textures[uniformId];
-      if (defined(texture) && texture !== material._defaultTexture) {
-        texture.destroy();
-      }
+      releaseTexture(material, texture, uniformId);
       material._textures[uniformId] = material._defaultTexture;
     });
 
@@ -1075,12 +1148,13 @@ function loadTexture2DImageForUniform(material, uniformId) {
 
 function createCubeMapUpdateFunction(uniformId) {
   return function (material, context) {
+    material._i3dDefaultCubeMap = context.defaultCubeMap;
     const uniformValue = material.uniforms[uniformId];
 
     if (uniformValue instanceof CubeMap) {
-      const tmp = material._textures[uniformId];
-      if (tmp !== material._defaultTexture) {
-        tmp.destroy();
+      const oldTexture = material._textures[uniformId];
+      if (oldTexture !== uniformValue) {
+        releaseTexture(material, oldTexture, uniformId);
       }
       material._texturePaths[uniformId] = undefined;
       material._textures[uniformId] = uniformValue;
@@ -1135,13 +1209,18 @@ function loadCubeMapImagesForUniform(material, uniformId) {
   const allPromise = Promise.all(promises);
   allPromise
     .then(function (images) {
-      material._loadedCubeMaps.push({
-        id: uniformId,
-        images: images,
-      });
+      if (!(material.isDestroyed() || uniforms[uniformId] !== uniformValue)) {
+        material._loadedCubeMaps.push({
+          id: uniformId,
+          i3dUniformValue: uniformValue,
+          images: images,
+        });
+      }
     })
     .catch(function (error) {
-      material._initializationError = error;
+      if (!(material.isDestroyed() || uniforms[uniformId] !== uniformValue)) {
+        material._initializationError = error;
+      }
     });
 
   material._texturePaths[uniformId] = path;

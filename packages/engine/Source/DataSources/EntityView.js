@@ -441,14 +441,21 @@ EntityView.prototype.update = function (time, boundingSphere) {
       scratchHeadingPitchRange.range = 0;
       const position = positionProperty.getValue(time, scratchCartesian);
       if (defined(position)) {
-        const factor =
-          2 -
-          1 /
-            Math.max(
-              1,
-              Cartesian3.magnitude(position) / ellipsoid.maximumRadius,
-            );
-        scratchHeadingPitchRange.pitch *= factor;
+        const i3dDistance = camera.getI3DCameraDistance?.();
+        if (Number.isFinite(i3dDistance) && i3dDistance > 0) {
+          scratchHeadingPitchRange.range = i3dDistance;
+          scratchHeadingPitchRange.heading = camera.heading;
+          scratchHeadingPitchRange.pitch = camera.pitch;
+        } else {
+          const factor =
+            2 -
+            1 /
+              Math.max(
+                1,
+                Cartesian3.magnitude(position) / ellipsoid.maximumRadius,
+              );
+          scratchHeadingPitchRange.pitch *= factor;
+        }
       }
 
       camera.viewBoundingSphere(boundingSphere, scratchHeadingPitchRange);

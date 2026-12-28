@@ -53,6 +53,8 @@ import SceneMode from "./SceneMode.js";
 import ShadowMode from "./ShadowMode.js";
 import TerrainFillMesh from "./TerrainFillMesh.js";
 import TerrainState from "./TerrainState.js";
+import SurfaceI3DCommands from "./SurfaceI3DCommands.js";
+import TerrainI3DRefresh from "./TerrainI3DRefresh.js";
 import TileBoundingRegion from "./TileBoundingRegion.js";
 import TileSelectionResult from "./TileSelectionResult.js";
 
@@ -77,6 +79,17 @@ import TileSelectionResult from "./TileSelectionResult.js";
  * @private
  */
 class GlobeSurfaceTileProvider {
+  /**
+   * An event raised synchronously when a provider is constructed.
+   * Subscribe before constructing the Globe.
+   *
+   * @type {Event}
+   */
+  static createdI3DEvent = new Event();
+
+  /** @type {number} */
+  static i3dSurfaceMeshVersion = 1;
+
   /**
    * @param {object} options
    * @param {TerrainProvider} options.terrainProvider The terrain provider that describes the surface geometry.
@@ -231,6 +244,8 @@ class GlobeSurfaceTileProvider {
     this._oldVerticalExaggeration = undefined;
     this._oldVerticalExaggerationRelativeHeight = undefined;
     this._oldSceneMode = SceneMode.SCENE3D;
+    this.renderI3DExtension = undefined;
+    GlobeSurfaceTileProvider.createdI3DEvent.raiseEvent(this);
   }
 
   /**
@@ -471,6 +486,7 @@ class GlobeSurfaceTileProvider {
    * @param {FrameState} frameState The frame state.
    */
   beginUpdate(frameState) {
+    this._i3dTerrainRefresh?.update(frameState);
     const tilesToRenderByTextureCount = this._tilesToRenderByTextureCount;
     for (let i = 0, len = tilesToRenderByTextureCount.length; i < len; ++i) {
       const tiles = tilesToRenderByTextureCount[i];
@@ -623,6 +639,12 @@ class GlobeSurfaceTileProvider {
         updateTileClippingPolygonData(this, tile, surfaceTile, frameState);
         const tileBoundingRegion = surfaceTile.tileBoundingRegion;
         addDrawCommandsForTile(this, tile, frameState);
+        for (const passInfo of this.renderI3DExtension?.getI3DAdditionalPasses?.(
+          tile,
+          frameState,
+        ) ?? []) {
+          addDrawCommandsForTile(this, tile, frameState, passInfo);
+        }
         frameState.minimumTerrainHeight = Math.min(
           frameState.minimumTerrainHeight,
           tileBoundingRegion.minimumHeight,
@@ -673,6 +695,32 @@ class GlobeSurfaceTileProvider {
 
     // @ts-expect-error Missing types.
     return this._terrainProvider.getLevelMaximumGeometricError(level);
+  }
+
+  /**
+   * Replaces the terrain of loaded tiles without removing the current surface.
+   *
+   * @param {TerrainProvider} provider The candidate terrain provider.
+   * @param {object} [options] Refresh regions, budgets, and synchronous commit callback.
+   * @returns {Promise<boolean>} True after commit, false when superseded or cancelled.
+   */
+  refreshI3DTerrain(provider, options) {
+    this._i3dTerrainRefresh?.cancel();
+    const refresh = new TerrainI3DRefresh(this, provider, options);
+    this._i3dTerrainRefresh = refresh;
+    return refresh.promise.finally(() => {
+      if (this._i3dTerrainRefresh === refresh) {
+        this._i3dTerrainRefresh = undefined;
+      }
+    });
+  }
+
+  /**
+   * Cancels only the candidate terrain; the displayed surface stays intact.
+   */
+  cancelI3DTerrainRefresh() {
+    this._i3dTerrainRefresh?.cancel();
+    this._i3dTerrainRefresh = undefined;
   }
 
   /**
@@ -1213,6 +1261,12 @@ class GlobeSurfaceTileProvider {
    * @see GlobeSurfaceTileProvider#isDestroyed
    */
   destroy() {
+    this._i3dTerrainRefresh?.cancel();
+    this._i3dTerrainRefresh = undefined;
+    this._i3dSurfaceCommands?.destroy();
+    this._i3dSurfaceCommands = undefined;
+    this.renderI3DExtension?.destroyI3DExtension?.();
+    this.renderI3DExtension = undefined;
     this._tileProvider = this._tileProvider && this._tileProvider.destroy();
     this._clippingPlanes =
       this._clippingPlanes && this._clippingPlanes.destroy();
@@ -1798,6 +1852,16 @@ function updateTileBoundingRegion(tile, tileProvider, frameState) {
         exaggeration,
         exaggerationRelativeHeight,
       );
+    }
+
+    if (
+      tileProvider.renderI3DExtension?.adjustI3DBounds?.(
+        tile,
+        tileBoundingRegion,
+        frameState,
+      )
+    ) {
+      hasBoundingVolumesFromMesh = false;
     }
 
     if (hasBoundingVolumesFromMesh) {
@@ -2508,7 +2572,7 @@ const defaultUndergroundColorAlphaByDistance = new NearFarScalar();
  * @param {FrameState} frameState
  * @ignore
  */
-function addDrawCommandsForTile(tileProvider, tile, frameState) {
+function addDrawCommandsForTile(tileProvider, tile, frameState, i3dPassInfo) {
   const surfaceTile = /** @type {GlobeSurfaceTile} */ (tile.data);
 
   if (isTileClippedAwayByInversePolygons(tileProvider, surfaceTile)) {
@@ -2643,6 +2707,24 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
   maxTextures -= globeTranslucencyState.numberOfTextureUniforms;
 
   maxTextures = Math.max(maxTextures, 1);
+
+  const i3dTextureCount =
+    tileProvider.renderI3DExtension?.getI3DDrawOptions?.(
+      tile,
+      frameState,
+      i3dPassInfo,
+    )?.i3dTextureCount ?? 0;
+  if (
+    !Number.isInteger(i3dTextureCount) ||
+    i3dTextureCount < 0 ||
+    i3dTextureCount > maxTextures ||
+    (i3dTextureCount === maxTextures && surfaceTile.imagery.length > 0)
+  ) {
+    throw new DeveloperError(
+      "Surface render extension exhausted the texture budget.",
+    );
+  }
+  maxTextures -= i3dTextureCount;
 
   const mesh = surfaceTile.renderedMesh;
   let rtc = mesh.center;
@@ -2798,6 +2880,7 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     }
   }
 
+  let dayTextureIndex = 0;
   do {
     let numberOfDayTextures = 0;
 
@@ -2981,6 +3064,14 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
       (clippedTranslucencyRectangle.north - cartographicTileRectangle.south) *
       inverseTileHeight;
 
+    tileProvider.renderI3DExtension?.configureI3DUniforms?.({
+      uniformMap: uniformMap,
+      tile: tile,
+      frameState: frameState,
+      i3dPassInfo: i3dPassInfo,
+      cartographicTileRectangle: cartographicTileRectangle,
+    });
+
     Cartesian4.clone(
       localizedTranslucencyRectangle,
       uniformMapProperties.localizedTranslucencyRectangle,
@@ -3108,6 +3199,12 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
       applySplit =
         applySplit ||
         uniformMapProperties.dayTextureSplit[numberOfDayTextures] !== 0.0;
+
+      tileProvider.renderI3DExtension?.configureI3DImagery?.(
+        uniformMapProperties,
+        imageryLayer,
+        numberOfDayTextures,
+      );
 
       // Update cutout rectangle
       let dayTextureCutoutRectangle =
@@ -3276,6 +3373,11 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     surfaceShaderSetOptions.showUndergroundColor = showUndergroundColor;
     surfaceShaderSetOptions.translucent = translucent;
     surfaceShaderSetOptions.applyVectors = applyVectors;
+    surfaceShaderSetOptions.i3dExtension =
+      tileProvider.renderI3DExtension?.getI3DShaderExtension?.(
+        uniformMapProperties,
+        frameState,
+      );
 
     let count = surfaceTile.renderedMesh.indices.length;
     if (!showSkirts) {
@@ -3354,6 +3456,44 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     }
 
     pushCommand(command, frameState);
+
+    if (!defined(i3dPassInfo)) {
+      const surfaceMeshes =
+        tileProvider.renderI3DExtension?.getI3DSurfaceMeshes?.(
+          tile,
+          frameState,
+        );
+      if (defined(surfaceMeshes) || defined(tileProvider._i3dSurfaceCommands)) {
+        const surfaceCommands = (tileProvider._i3dSurfaceCommands ??=
+          new SurfaceI3DCommands()).getI3DCommands(
+          tile,
+          frameState,
+          surfaceMeshes,
+          mesh.center,
+          uniformMap,
+          tileProvider._surfaceShaderSet,
+          {
+            numberOfDayTextures: numberOfDayTextures,
+            applyBrightness: applyBrightness,
+            applyContrast: applyContrast,
+            applyHue: applyHue,
+            applySaturation: applySaturation,
+            applyGamma: applyGamma,
+            applyAlpha: applyAlpha,
+            applyDayNightAlpha: applyDayNightAlpha,
+            applySplit: applySplit,
+            hasImageryLayerCutout: applyCutout,
+            colorToAlpha: applyColorToAlpha,
+          },
+          renderState,
+          dayTextureIndex,
+        );
+        for (const surfaceCommand of surfaceCommands) {
+          pushCommand(surfaceCommand, frameState);
+        }
+      }
+      ++dayTextureIndex;
+    }
 
     renderState = otherPassesRenderState;
     initialColor = otherPassesInitialColor;

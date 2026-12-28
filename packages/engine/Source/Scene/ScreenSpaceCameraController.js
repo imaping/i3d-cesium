@@ -488,11 +488,35 @@ function reactToInput(
   inertiaConstant,
   inertiaStateName,
 ) {
+  let aggregator = controller._aggregator;
+  let wheelInput;
+  if (
+    inertiaStateName === "_lastInertiaZoomMovement" &&
+    ((wheelInput = controller._wheelI3DZoomInput), defined(wheelInput))
+  ) {
+    const wheelMoving = [
+      undefined,
+      KeyboardEventModifier.SHIFT,
+      KeyboardEventModifier.CTRL,
+      KeyboardEventModifier.ALT,
+    ].some((modifier) =>
+      controller._aggregator.isMoving(CameraEventType.WHEEL, modifier),
+    );
+    if (
+      controller._aggregator.anyButtonDown ||
+      wheelMoving ||
+      wheelInput.mode !== controller._scene.mode
+    ) {
+      controller._wheelI3DZoomInput = wheelInput = undefined;
+    } else {
+      aggregator = wheelInput;
+      eventTypes = CameraEventType.WHEEL;
+    }
+  }
+
   if (!defined(eventTypes)) {
     return;
   }
-
-  const aggregator = controller._aggregator;
 
   if (!Array.isArray(eventTypes)) {
     scratchEventTypeArray[0] = eventTypes;
@@ -510,7 +534,7 @@ function reactToInput(
       aggregator.getMovement(type, modifier);
     const startPosition = aggregator.getStartMousePosition(type, modifier);
 
-    if (controller.enableInputs && enabled) {
+    if ((controller.enableInputs && enabled) || wheelInput?.mandatory) {
       if (movement) {
         action(controller, startPosition, movement);
         activateInertia(controller, inertiaStateName);
@@ -2986,6 +3010,87 @@ function adjustHeightForTerrain(controller, cameraChanged) {
 }
 
 /**
+ * Queues a wheel-like zoom at a canvas position. The normal controller update
+ * handles picking, inertia, distance limits and terrain collision.
+ *
+ * @param {number} i3dDelta Wheel delta in degrees; positive zooms in (120 is one wheel step).
+ * @param {Cartesian2} [i3dPosition] Canvas position in CSS pixels; defaults to its center.
+ * @param {boolean} [i3dMandatory=false] Bypass enableInputs/enableZoom for this input only.
+ * @returns {boolean} Whether the input was accepted, not whether the camera has moved.
+ */
+ScreenSpaceCameraController.prototype.zoomByI3DWheel = function (
+  i3dDelta,
+  i3dPosition,
+  i3dMandatory = false,
+) {
+  const scene = this._scene;
+  if (
+    !Number.isFinite(i3dDelta) ||
+    i3dDelta === 0 ||
+    scene.mode === SceneMode.MORPHING ||
+    (!i3dMandatory && (!this.enableInputs || !this.enableZoom))
+  ) {
+    return false;
+  }
+
+  const canvas = scene.canvas;
+  i3dPosition =
+    i3dPosition ??
+    new Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
+  if (
+    !Number.isFinite(i3dPosition.x) ||
+    !Number.isFinite(i3dPosition.y)
+  ) {
+    return false;
+  }
+
+  let wheelInput = this._wheelI3DZoomInput;
+  if (!defined(wheelInput)) {
+    wheelInput = this._wheelI3DZoomInput = {
+      position: new Cartesian2(),
+      movement: {
+        startPosition: new Cartesian2(),
+        endPosition: new Cartesian2(),
+      },
+      pending: false,
+      isMoving: function () {
+        return this.pending;
+      },
+      getMovement: function () {
+        return this.movement;
+      },
+      getLastMovement: function () {
+        return this.movement;
+      },
+      getStartMousePosition: function () {
+        return this.position;
+      },
+      getButtonPressTime: function () {
+        return this.time;
+      },
+      getButtonReleaseTime: function () {
+        return this.time;
+      },
+      isButtonDown: function () {
+        return false;
+      },
+    };
+  }
+
+  const delta = 7.5 * CesiumMath.toRadians(i3dDelta);
+  wheelInput.movement.endPosition.y = wheelInput.pending
+    ? wheelInput.movement.endPosition.y + delta
+    : delta;
+  wheelInput.pending = true;
+  wheelInput.time = new Date();
+  wheelInput.mandatory = i3dMandatory;
+  wheelInput.mode = scene.mode;
+  Cartesian2.clone(i3dPosition, wheelInput.position);
+  scene.requestRender();
+  return true;
+};
+
+/**
  * @private
  */
 ScreenSpaceCameraController.prototype.onMap = function () {
@@ -3072,6 +3177,9 @@ ScreenSpaceCameraController.prototype.update = function () {
     adjustHeightForTerrain(this, cameraChanged);
   }
 
+  if (defined(this._wheelI3DZoomInput)) {
+    this._wheelI3DZoomInput.pending = false;
+  }
   this._aggregator.reset();
 };
 

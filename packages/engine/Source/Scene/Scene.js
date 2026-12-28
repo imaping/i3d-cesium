@@ -3282,6 +3282,17 @@ function insertShadowCastCommands(scene, commandList, shadowMap) {
       continue;
     }
 
+    if (command.pass === Pass.GLOBE) {
+      if (shadowMap.i3dCastTerrain === false) {
+        continue;
+      }
+    } else if (
+      defined(shadowMap.i3dCommandFilter) &&
+      !shadowMap.i3dCommandFilter(command)
+    ) {
+      continue;
+    }
+
     if (isPointLight) {
       for (let k = 0; k < numberOfPasses; ++k) {
         passes[k].commandList.push(command);

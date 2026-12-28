@@ -166,6 +166,9 @@ class GlobeSurfaceTile {
   }
 
   freeResources() {
+    this._i3dSurfaceResources?.destroy();
+    this._i3dSurfaceResources = undefined;
+
     if (defined(this.waterMaskTexture)) {
       --this.waterMaskTexture.referenceCount;
       if (this.waterMaskTexture.referenceCount === 0) {

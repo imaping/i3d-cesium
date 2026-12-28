@@ -113,6 +113,10 @@ function ShadowMap(options) {
    */
   this.fromLightSource = options.fromLightSource ?? true;
 
+  this.i3dCommandFilter = options.i3dCommandFilter;
+  this.i3dCastTerrain = options.i3dCastTerrain ?? true;
+  this._i3dReceiveShadows = options.i3dReceiveShadows ?? true;
+
   /**
    * Determines the darkness of the shadows.
    *
@@ -188,6 +192,20 @@ function ShadowMap(options) {
     normalShadingSmooth: 0.1,
     depthBias: 0.0005,
   };
+
+  const i3dDepthBiasScale = options.i3dDepthBiasScale ?? 1.0;
+  if (!Number.isFinite(i3dDepthBiasScale) || i3dDepthBiasScale <= 0.0) {
+    throw new DeveloperError(
+      "i3dDepthBiasScale must be a finite positive number.",
+    );
+  }
+  for (const bias of [
+    this._terrainBias,
+    this._primitiveBias,
+    this._pointBias,
+  ]) {
+    bias.depthBias *= i3dDepthBiasScale;
+  }
 
   // Framebuffer resources
   this._depthAttachment = undefined;
@@ -293,6 +311,7 @@ function ShadowMap(options) {
  * @private
  */
 ShadowMap.MAXIMUM_DISTANCE = 20000.0;
+ShadowMap.i3dCommandFilterSupported = true;
 
 function ShadowPass(context) {
   this.camera = new ShadowMapCamera();
@@ -352,6 +371,25 @@ ShadowMap.prototype.debugCreateRenderStates = function () {
 };
 
 Object.defineProperties(ShadowMap.prototype, {
+  /**
+   * Determines whether the scene receives shadows from this shadow map.
+   *
+   * @memberof ShadowMap.prototype
+   * @type {boolean}
+   * @default true
+   */
+  i3dReceiveShadows: {
+    get: function () {
+      return this._i3dReceiveShadows;
+    },
+    set: function (value) {
+      if (this._i3dReceiveShadows !== value) {
+        this._i3dReceiveShadows = value;
+        this.dirty = true;
+      }
+    },
+  },
+
   /**
    * Determines if the shadow map will be shown.
    *

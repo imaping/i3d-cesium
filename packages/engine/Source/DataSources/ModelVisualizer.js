@@ -8,6 +8,7 @@ import {
   Color,
   DeveloperError,
   Ellipsoid,
+  Event,
   Matrix4,
   defined,
   destroyObject,
@@ -84,24 +85,43 @@ async function createModelPrimitive(
 ) {
   const primitives = visualizer._primitives;
   const modelHash = visualizer._modelHash;
+  const modelData = modelHash[entity.id];
 
+  let model;
   try {
-    const model = await Model.fromGltfAsync({
+    model = await Model.fromGltfAsync({
       url: resource,
       incrementallyLoadTextures: incrementallyLoadTextures,
       scene: visualizer._scene,
       environmentMapOptions: environmentMapOptions,
     });
 
-    if (visualizer.isDestroyed() || !defined(modelHash[entity.id])) {
+    if (visualizer.isDestroyed() || modelHash[entity.id] !== modelData) {
+      model.destroy();
       return;
     }
 
     model.id = entity;
+    ModelVisualizer.modelCreatedI3DEvent.raiseEvent(
+      visualizer,
+      entity,
+      model,
+    );
+    if (
+      visualizer.isDestroyed() ||
+      modelHash[entity.id] !== modelData ||
+      model.isDestroyed()
+    ) {
+      if (!model.isDestroyed()) {
+        model.destroy();
+      }
+      return;
+    }
+
     primitives.add(model);
-    modelHash[entity.id].modelPrimitive = model;
+    modelData.modelPrimitive = model;
     model.errorEvent.addEventListener((error) => {
-      if (!defined(modelHash[entity.id])) {
+      if (visualizer.isDestroyed() || modelHash[entity.id] !== modelData) {
         return;
       }
 
@@ -110,16 +130,19 @@ async function createModelPrimitive(
       // Texture failures when incrementallyLoadTextures
       // will not affect the ability to compute the bounding sphere
       if (error.name !== "TextureError" && model.incrementallyLoadTextures) {
-        modelHash[entity.id].loadFailed = true;
+        modelData.loadFailed = true;
       }
     });
   } catch (error) {
-    if (visualizer.isDestroyed() || !defined(modelHash[entity.id])) {
+    if (defined(model) && !model.isDestroyed() && !primitives.contains(model)) {
+      model.destroy();
+    }
+    if (visualizer.isDestroyed() || modelHash[entity.id] !== modelData) {
       return;
     }
 
     console.log(error);
-    modelHash[entity.id].loadFailed = true;
+    modelData.loadFailed = true;
   }
 }
 
@@ -558,5 +581,7 @@ function clearNodeTransformationsArticulationsScratch(entity, modelHash) {
     modelData.articulationsScratch = {};
   }
 }
+
+ModelVisualizer.modelCreatedI3DEvent = new Event();
 
 export default ModelVisualizer;

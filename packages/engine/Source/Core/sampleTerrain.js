@@ -48,6 +48,7 @@ async function sampleTerrain(
   positions,
   rejectOnTileFail,
 ) {
+  terrainProvider = terrainProvider?.getI3DSamplingProvider?.() ?? terrainProvider;
   if (!defined(rejectOnTileFail)) {
     rejectOnTileFail = false;
   }

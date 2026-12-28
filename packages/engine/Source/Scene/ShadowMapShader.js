@@ -185,7 +185,7 @@ ShadowMapShader.getShadowReceiveShaderKeyword = function (
   const debugCascadeColors = shadowMap.debugCascadeColors;
   const softShadows = shadowMap.softShadows;
 
-  return `receiveShadow ${usesDepthTexture}${polygonOffsetSupported}${isPointLight}${isSpotLight}${hasCascades}${debugCascadeColors}${softShadows}${castShadows}${isTerrain}${hasTerrainNormal}`;
+  return `receiveShadow ${usesDepthTexture}${polygonOffsetSupported}${isPointLight}${isSpotLight}${hasCascades}${debugCascadeColors}${softShadows}${castShadows}${isTerrain}${hasTerrainNormal}${shadowMap.i3dReceiveShadows}`;
 };
 
 ShadowMapShader.createShadowReceiveVertexShader = function (
@@ -431,7 +431,10 @@ ShadowMapShader.createShadowReceiveFragmentShader = function (
       "    float visibility = czm_shadowVisibility(shadowMap_texture, shadowParameters); \n";
   }
 
-  fsSource += "    out_FragColor.rgb *= visibility; \n" + "} \n";
+  if (shadowMap.i3dReceiveShadows !== false) {
+    fsSource += "    out_FragColor.rgb *= visibility; \n";
+  }
+  fsSource += "} \n";
 
   sources.push(fsSource);
 

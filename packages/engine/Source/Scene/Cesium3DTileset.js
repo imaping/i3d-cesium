@@ -1041,6 +1041,7 @@ function Cesium3DTileset(options) {
    * @default false
    */
   this.debugShowBoundingVolume = options.debugShowBoundingVolume ?? false;
+  this.drawCommandI3DCallback = undefined;
 
   /**
    * This property is for debugging only; it is not optimized for production use.

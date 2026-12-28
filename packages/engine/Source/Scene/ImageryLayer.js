@@ -113,6 +113,12 @@ import TileImagery from "./TileImagery.js";
  *                                     texture minification filter to apply to this layer. Possible values
  *                                     are <code>TextureMagnificationFilter.LINEAR</code> and
  *                                     <code>TextureMagnificationFilter.NEAREST</code>.
+ * @property {boolean} [premultiplyAlpha=false] True if the imagery should be uploaded with
+ *        premultiplied alpha. Enables correct filtering of semi-transparent imagery (tile labels,
+ *        overlays) on the globe, which is otherwise darkened at alpha edges by bilinear
+ *        filtering, texture re-projection and mipmap generation. The globe shader must
+ *        un-premultiply after sampling (I3D SDK injects that step); enabling this option
+ *        without it makes semi-transparent edges too bright.
  * @property {boolean} [show=true] True if the layer is shown; otherwise, false.
  * @property {number} [maximumAnisotropy=maximum supported] The maximum anisotropy level to use
  *        for texture filtering.  If this parameter is not specified, the maximum anisotropy supported
@@ -125,6 +131,15 @@ import TileImagery from "./TileImagery.js";
  * @property {Rectangle} [cutoutRectangle] Cartographic rectangle for cutting out a portion of this ImageryLayer.
  * @property {Color} [colorToAlpha] Color to be used as alpha.
  * @property {number} [colorToAlphaThreshold=0.004] Threshold for color-to-alpha.
+ */
+
+/**
+ * A borrowed, read-only view of a cached imagery tile. Copy values needed beyond the callback.
+ * @typedef {object} ImageryLayer.I3DTileInfo
+ * @property {number} x The imagery tile X coordinate.
+ * @property {number} y The imagery tile Y coordinate.
+ * @property {number} level The imagery level, not the terrain tile level.
+ * @property {Rectangle} [rectangle] The imagery rectangle in radians; absent for unresolved placeholders.
  */
 
 /**
@@ -275,6 +290,14 @@ function ImageryLayer(imageryProvider, options) {
   this.splitDirection = options.splitDirection ?? ImageryLayer.DEFAULT_SPLIT;
 
   /**
+   * True if the imagery should be uploaded with premultiplied alpha.
+   *
+   * @type {boolean}
+   * @default false
+   */
+  this.premultiplyAlpha = options.premultiplyAlpha ?? false;
+
+  /**
    * The {@link TextureMinificationFilter} to apply to this layer.
    * Possible values are {@link TextureMinificationFilter.LINEAR} (the default)
    * and {@link TextureMinificationFilter.NEAREST}.
@@ -359,6 +382,9 @@ function ImageryLayer(imageryProvider, options) {
   this.colorToAlphaThreshold =
     options.colorToAlphaThreshold ??
     ImageryLayer.DEFAULT_APPLY_COLOR_TO_ALPHA_THRESHOLD;
+
+  this.tileLoadI3DEvent = new Event();
+  this.requestImageI3DFilter = undefined;
 }
 
 Object.defineProperties(ImageryLayer.prototype, {
@@ -1112,6 +1138,15 @@ ImageryLayer.prototype._calculateTextureTranslationAndScale = function (
  * @param {Imagery} imagery The imagery to request.
  */
 ImageryLayer.prototype._requestImagery = function (imagery) {
+  if (
+    defined(this.requestImageI3DFilter) &&
+    !this.requestImageI3DFilter(imagery)
+  ) {
+    imagery.state = ImageryState.UNLOADED;
+    imagery.request = undefined;
+    return false;
+  }
+
   const imageryProvider = this._imageryProvider;
 
   const that = this;
@@ -1126,6 +1161,9 @@ ImageryLayer.prototype._requestImagery = function (imagery) {
     imagery.request = undefined;
 
     TileProviderError.reportSuccess(that._requestImageError);
+    if (!that.isDestroyed()) {
+      that.tileLoadI3DEvent.raiseEvent(imagery, "success");
+    }
   }
 
   function failure(e) {
@@ -1154,6 +1192,9 @@ ImageryLayer.prototype._requestImagery = function (imagery) {
     );
     if (that._requestImageError.retry) {
       doRequest();
+    }
+    if (!that.isDestroyed()) {
+      that.tileLoadI3DEvent.raiseEvent(imagery, "error");
     }
   }
 
@@ -1187,6 +1228,8 @@ ImageryLayer.prototype._requestImagery = function (imagery) {
       );
     }
 
+    that.tileLoadI3DEvent.raiseEvent(imagery, "request");
+
     imagePromise
       .then(function (image) {
         success(image);
@@ -1198,6 +1241,36 @@ ImageryLayer.prototype._requestImagery = function (imagery) {
 
   doRequest();
 };
+
+let premultiplyCanvas;
+
+/**
+ * Converts an ImageBitmap to a canvas so that the browser can premultiply its
+ * alpha channel when uploading the texture.
+ *
+ * @param {*} image The source image.
+ * @returns {*} The converted image.
+ * @ignore
+ */
+function convertImageBitmapForPremultiplyAlpha(image) {
+  if (
+    !(typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap)
+  ) {
+    return image;
+  }
+  if (!defined(premultiplyCanvas)) {
+    premultiplyCanvas = document.createElement("canvas");
+  }
+  const canvas = premultiplyCanvas;
+  if (canvas.width !== image.width || canvas.height !== image.height) {
+    canvas.width = image.width;
+    canvas.height = image.height;
+  }
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0);
+  return canvas;
+}
 
 ImageryLayer.prototype._createTextureWebGL = function (context, imagery) {
   const sampler = new Sampler({
@@ -1219,13 +1292,21 @@ ImageryLayer.prototype._createTextureWebGL = function (context, imagery) {
       sampler: sampler,
     });
   }
+  const preMultiplyAlpha =
+    this.premultiplyAlpha === true &&
+    this._imageryProvider.hasAlphaChannel !== false;
+  const textureImage = preMultiplyAlpha
+    ? convertImageBitmapForPremultiplyAlpha(image)
+    : image;
   return new Texture({
     context: context,
-    source: image,
+    source: textureImage,
+    flipY: textureImage === image,
     pixelFormat: this._imageryProvider.hasAlphaChannel
       ? PixelFormat.RGBA
       : PixelFormat.RGB,
     sampler: sampler,
+    preMultiplyAlpha: preMultiplyAlpha,
   });
 };
 
@@ -1474,6 +1555,7 @@ ImageryLayer.prototype.getImageryFromCache = function (
 };
 
 ImageryLayer.prototype.removeImageryFromCache = function (imagery) {
+  this.tileLoadI3DEvent.raiseEvent(imagery, "release");
   const cacheKey = getImageryCacheKey(imagery.x, imagery.y, imagery.level);
   delete this._imageryCache[cacheKey];
 };

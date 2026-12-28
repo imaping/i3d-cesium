@@ -21,6 +21,14 @@ function getPosition(screenSpaceEventHandler, event, result) {
   const rect = element.getBoundingClientRect();
   result.x = event.clientX - rect.left;
   result.y = event.clientY - rect.top;
+  if (defined(screenSpaceEventHandler.positionI3DTransform)) {
+    screenSpaceEventHandler.positionI3DTransform(
+      element,
+      rect,
+      result,
+      event,
+    );
+  }
   return result;
 }
 
@@ -1129,6 +1137,8 @@ ScreenSpaceEventHandler.prototype.destroy = function () {
 
   return destroyObject(this);
 };
+
+ScreenSpaceEventHandler.prototype.positionI3DTransform = undefined;
 
 /**
  * The amount of time, in milliseconds, that mouse events will be disabled after

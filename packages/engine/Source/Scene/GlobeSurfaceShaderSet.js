@@ -41,8 +41,16 @@ class GlobeSurfaceShader {
     this.shaderProgram = shaderProgram;
     this.clippingShaderState = clippingShaderState;
     this.clippingPolygonShaderState = clippingPolygonShaderState;
+    /** @type {string} */
+    this.i3dExtensionKey = "";
   }
 }
+
+/**
+ * @typedef {object} GlobeSurfaceShaderSetI3DExtension
+ * @property {string} [i3dCacheKey] Cache key of the shader extension.
+ * @property {function(object): void} [processI3DShader] Hook to modify the generated shaders.
+ */
 
 /**
  * @typedef {object} GlobeSurfaceShaderSetOptions
@@ -83,6 +91,8 @@ class GlobeSurfaceShader {
  * @property {boolean} [translucent]
  * @property {boolean} [vectorAntialias]
  * @property {boolean} [applyVectors] Whether to composite the tile's draped vectors in this pass.
+ * @property {boolean} [i3dSurfaceCustom] Whether the shader renders a I3D surface mesh.
+ * @property {GlobeSurfaceShaderSetI3DExtension} [i3dExtension] I3D shader extension.
  * @private
  */
 
@@ -96,8 +106,8 @@ class GlobeSurfaceShaderSet {
     this.baseVertexShaderSource = undefined;
     this.baseFragmentShaderSource = undefined;
 
-    /** @type {GlobeSurfaceShader[][]} */
-    this._shadersByTexturesFlags = [];
+    /** @type {Record<string, Record<string, GlobeSurfaceShader>>} */
+    this._shadersByTexturesFlags = {};
 
     this.material = undefined;
   }
@@ -107,6 +117,7 @@ class GlobeSurfaceShaderSet {
     const frameState = options.frameState;
     const surfaceTile = options.surfaceTile;
     const numberOfDayTextures = options.numberOfDayTextures;
+    const customSurface = options.i3dSurfaceCustom === true;
     const applyBrightness = options.applyBrightness;
     const applyContrast = options.applyContrast;
     const applyHue = options.applyHue;
@@ -155,7 +166,7 @@ class GlobeSurfaceShaderSet {
     const mesh = surfaceTile.renderedMesh;
     const terrainEncoding = mesh.encoding;
     const quantizationMode = terrainEncoding.quantization;
-    if (quantizationMode === TerrainQuantization.BITS12) {
+    if (!customSurface && quantizationMode === TerrainQuantization.BITS12) {
       quantization = 1;
       quantizationDefine = "QUANTIZATION_BITS12";
     }
@@ -237,10 +248,17 @@ class GlobeSurfaceShaderSet {
         : 0;
     }
 
+    const i3dExtension = options.i3dExtension;
+    const i3dExtensionKey = i3dExtension?.i3dCacheKey ?? "";
+    const cacheKey = `${flags}${
+      i3dExtensionKey === "" ? "" : `:${i3dExtensionKey}`
+    }${customSurface ? ":surface" : ""}`;
+
     let surfaceShader = surfaceTile.surfaceShader;
     if (
       defined(surfaceShader) &&
       surfaceShader.numberOfDayTextures === numberOfDayTextures &&
+      (surfaceShader.i3dExtensionKey ?? "") === i3dExtensionKey &&
       surfaceShader.flags === flags &&
       surfaceShader.material === this.material &&
       surfaceShader.clippingShaderState === currentClippingShaderState &&
@@ -253,10 +271,10 @@ class GlobeSurfaceShaderSet {
     // New tile, or tile changed number of textures, flags, or clipping planes
     let shadersByFlags = this._shadersByTexturesFlags[numberOfDayTextures];
     if (!defined(shadersByFlags)) {
-      shadersByFlags = this._shadersByTexturesFlags[numberOfDayTextures] = [];
+      shadersByFlags = this._shadersByTexturesFlags[numberOfDayTextures] = {};
     }
 
-    surfaceShader = shadersByFlags[flags];
+    surfaceShader = shadersByFlags[cacheKey];
     if (
       !defined(surfaceShader) ||
       surfaceShader.material !== this.material ||
@@ -275,7 +293,9 @@ class GlobeSurfaceShaderSet {
         );
       }
 
-      vs.defines.push(quantizationDefine);
+      if (quantizationDefine.length > 0) {
+        vs.defines.push(quantizationDefine);
+      }
       fs.defines.push(
         `TEXTURE_UNITS ${numberOfDayTextures}`,
         cartographicLimitRectangleDefine,
@@ -474,6 +494,12 @@ class GlobeSurfaceShaderSet {
       vs.sources.push(getPositionMode(sceneMode));
       vs.sources.push(get2DYPositionFraction(useWebMercatorProjection));
 
+      i3dExtension?.processI3DShader?.({
+        vertexShaderSource: vs,
+        fragmentShaderSource: fs,
+        options: options,
+      });
+
       const shader = ShaderProgram.fromCache({
         context: frameState.context,
         vertexShaderSource: vs,
@@ -481,7 +507,7 @@ class GlobeSurfaceShaderSet {
         attributeLocations: terrainEncoding.getAttributeLocations(),
       });
 
-      surfaceShader = shadersByFlags[flags] = new GlobeSurfaceShader(
+      surfaceShader = shadersByFlags[cacheKey] = new GlobeSurfaceShader(
         numberOfDayTextures,
         flags,
         this.material,
@@ -491,6 +517,7 @@ class GlobeSurfaceShaderSet {
       );
     }
 
+    surfaceShader.i3dExtensionKey = i3dExtensionKey;
     surfaceTile.surfaceShader = surfaceShader;
     return surfaceShader.shaderProgram;
   }

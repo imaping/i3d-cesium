@@ -195,6 +195,14 @@ function buildDrawCommandForModel(
     castShadows: castShadows,
     receiveShadows: receiveShadows,
   });
+
+  const drawCommandI3DCallback =
+    model.drawCommandI3DCallback ??
+    model.content?.tileset?.drawCommandI3DCallback;
+  if (defined(drawCommandI3DCallback)) {
+    drawCommandI3DCallback(command, model);
+  }
+
   return command;
 }
 

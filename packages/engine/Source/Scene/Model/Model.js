@@ -52,6 +52,15 @@ import ModelImagery from "./ModelImagery.js";
 /** @import { VectorTileData } from "../../Core/VectorPipeline.js"; */
 
 /**
+ * Mutable properties exposed to command callbacks. GPU resources and cached state
+ * remain engine-owned; replace state/maps rather than mutating shared instances.
+ * @typedef {object} Model.DrawCommandI3DProperties
+ * @property {*} renderState The render state to replace with a compatible state.
+ * @property {object} uniformMap Shader uniform suppliers.
+ * @property {Model} owner The owning model.
+ */
+
+/**
  * <div class="notice">
  * To construct a Model, call {@link Model.fromGltfAsync}. Do not call the constructor directly.
  * </div>
@@ -300,6 +309,7 @@ function Model(options) {
   this._ready = false;
   this._customShader = options.customShader;
   this._content = options.content;
+  this.drawCommandI3DCallback = undefined;
 
   this._texturesLoaded = false;
   this._defaultTexture = undefined;
@@ -881,7 +891,7 @@ Object.defineProperties(Model.prototype, {
    */
   customShader: {
     get: function () {
-      return this._customShader;
+      return this._resolvedI3DCustomShader ?? this._customShader;
     },
     set: function (value) {
       if (value !== this._customShader) {
@@ -2050,6 +2060,20 @@ Model.prototype.update = function (frameState) {
     }
   }
 
+  const i3dOptions = {
+    i3dCustomShader: this._customShader,
+  };
+  Model.lifecycleI3DEvent.raiseEvent(
+    this,
+    frameState,
+    "update",
+    i3dOptions,
+  );
+  if (this._resolvedI3DCustomShader !== i3dOptions.i3dCustomShader) {
+    this._resolvedI3DCustomShader = i3dOptions.i3dCustomShader;
+    this.resetDrawCommands();
+  }
+
   // A custom shader may have to load texture uniforms.
   updateCustomShader(this, frameState);
 
@@ -2190,8 +2214,9 @@ function processLoader(model, frameState) {
 }
 
 function updateCustomShader(model, frameState) {
-  if (defined(model._customShader)) {
-    model._customShader.update(frameState);
+  const customShader = model.customShader;
+  if (defined(customShader)) {
+    customShader.update(frameState);
   }
 }
 
@@ -3123,6 +3148,7 @@ Model.prototype.isDestroyed = function () {
  * @see Model#isDestroyed
  */
 Model.prototype.destroy = function () {
+  Model.lifecycleI3DEvent.raiseEvent(this, undefined, "destroy");
   const loader = this._loader;
   if (defined(loader)) {
     loader.destroy();
@@ -3654,6 +3680,8 @@ function makeModelOptions(loader, modelType, options) {
     pickObject: options.pickObject,
   };
 }
+
+Model.lifecycleI3DEvent = new Event();
 
 /**
  * Interface for the function that is called with the loaded gltf object once loaded.

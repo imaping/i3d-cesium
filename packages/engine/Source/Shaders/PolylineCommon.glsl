@@ -108,6 +108,13 @@ vec4 getPolylineWindowCoordinatesEC(vec4 positionEC, vec4 prevEC, vec4 nextEC, f
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
+    /* I3D_PATCH_BEGIN MP060.1 | 修改日期: 2026-11-21 | 用途: 回移上游 32a79c14e4，单侧近裁剪剔除时改用另一侧方向，避免二维折线连到屏幕原点。 */
+    if (prevSegmentCulled && nextSegmentCulled)
+    /* I3D_PATCH_END MP060.1 */
+    {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+
     vec2 directionToPrevWC = normalize(clippedPrevWC.xy - clippedPositionWC.xy);
     vec2 directionToNextWC = normalize(clippedNextWC.xy - clippedPositionWC.xy);
 
