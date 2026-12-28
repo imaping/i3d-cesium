@@ -152,7 +152,9 @@
     "deploy-set-version": "gulp deploySetVersion",
     "prettier": "prettier --write \"**/*\"",
     "prettier-check": "prettier --check \"**/*\"",
-    "cspell": "npx cspell lint -c .vscode/cspell.json --unique --no-progress"
+    "cspell": "npx cspell lint -c .vscode/cspell.json --unique --no-progress",
+    "pack-imaping": "node scripts/pack-imaping.js",
+    "release-imaping": "npm run build-release && npm run build-ts && npm run pack-imaping"
   },
   "engines": {
     "node": ">=22.0.0"
